@@ -138,6 +138,28 @@ fn lane(e: &RouteEntry, span: f64, units: Signal<UnitMode>) -> AnyView {
     .into_any()
 }
 
+/// The cables of each department in the project's order, then those without
+/// one; a department with no cable is left out. Display grouping only.
+pub fn department_groups(
+    entries: &[RouteEntry],
+    depts: &[cablepath_app_dto::CableDepartmentDto],
+    assigned: &std::collections::HashMap<String, String>,
+) -> Vec<(Option<cablepath_app_dto::CableDepartmentDto>, Vec<RouteEntry>)> {
+    let mut groups: Vec<(Option<cablepath_app_dto::CableDepartmentDto>, Vec<RouteEntry>)> =
+        depts.iter().map(|d| (Some(d.clone()), Vec::new())).collect();
+    groups.push((None, Vec::new()));
+    let last = groups.len() - 1;
+    for e in entries {
+        let at = assigned
+            .get(&e.route_id)
+            .and_then(|k| depts.iter().position(|d| &d.key == k))
+            .unwrap_or(last);
+        groups[at].1.push(e.clone());
+    }
+    groups.retain(|(_, v)| !v.is_empty());
+    groups
+}
+
 #[component]
 pub fn TracksTab(
     entries: Vec<RouteEntry>,
@@ -162,61 +184,104 @@ pub fn TracksTab(
         let id = selected.get()?;
         ends.iter().find(|(i, _)| *i == id).map(|(_, um)| *um)
     });
-    let by_type = group_by_type(&entries);
-    let groups = by_type
+    let by_dept = RwSignal::new(false);
+    // One block of cables under a title; the rows and filters are the same
+    // whichever way the cables are grouped.
+    let block = move |title: AnyView, mine: Vec<RouteEntry>, testid: &'static str, key: String| {
+        let keys: Vec<(bool, String)> = mine
+            .iter()
+            .map(|e| (shows_resolved(&e.result), haystack(e)))
+            .collect();
+        let none_shown = move || {
+            let (f, q) = (filter.get(), query.get());
+            !keys.iter().any(|(ok, h)| row_visible(f, &q, *ok, h))
+        };
+        let count = mine.len();
+        let rows = mine
+            .into_iter()
+            .map(|e| {
+                let ok = shows_resolved(&e.result);
+                let hay = haystack(&e);
+                let (cur, cur2, click) = (e.route_id.clone(), e.route_id.clone(), e.route_id.clone());
+                let ends = match (&e.from, &e.to) {
+                    (Some(a), Some(b)) => format!("{a} \u{2192} {b}"),
+                    _ => e.label.clone(),
+                };
+                view! {
+                    <li class="trk" data-testid="track" data-track=e.route_id.clone()
+                        class:sel=move || selected.with(|s| s.as_deref() == Some(cur.as_str()))
+                        class:hidden=move || !row_visible(filter.get(), &query.get(), ok, &hay)
+                        on:click=move |_| on_select.run(click.clone())>
+                        <button type="button" class="trk-head" title=ends.clone()
+                            aria-current=move || selected.with(|s| s.as_deref() == Some(cur2.as_str())).then_some("true")>
+                            <span class=if ok { "dot ok" } else { "dot bad" } aria-hidden="true"></span>
+                            <span class="trk-id">{e.route_id.clone()}</span>
+                            <span class="trk-ends">{ends.clone()}</span>
+                        </button>
+                        <div class="trk-lane">{lane(&e, span, units)}</div>
+                    </li>
+                }
+            })
+            .collect_view();
+        view! {
+            <li class="trk-group" class:hidden=none_shown data-testid=testid data-group=key>
+                <p class="trk-type">{title}<span class="muted">{count}</span></p>
+                <ul>{rows}</ul>
+            </li>
+        }
+    };
+    let by_type_entries = entries.clone();
+    let type_groups = move || group_by_type(&by_type_entries)
         .into_iter()
         .map(|g| {
             let mine: Vec<RouteEntry> = g
                 .cables
                 .iter()
-                .filter_map(|(id, _)| entries.iter().find(|e| &e.route_id == id).cloned())
+                .filter_map(|(id, _)| by_type_entries.iter().find(|e| &e.route_id == id).cloned())
                 .collect();
-            let keys: Vec<(bool, String)> = mine
-                .iter()
-                .map(|e| (shows_resolved(&e.result), haystack(e)))
-                .collect();
-            let none_shown = move || {
-                let (f, q) = (filter.get(), query.get());
-                !keys.iter().any(|(ok, h)| row_visible(f, &q, *ok, h))
-            };
             let name = group_label(&g.name);
-            let count = mine.len();
-            let rows = mine
-                .into_iter()
-                .map(|e| {
-                    let ok = shows_resolved(&e.result);
-                    let hay = haystack(&e);
-                    let (cur, cur2, click) = (e.route_id.clone(), e.route_id.clone(), e.route_id.clone());
-                    let ends = match (&e.from, &e.to) {
-                        (Some(a), Some(b)) => format!("{a} \u{2192} {b}"),
-                        _ => e.label.clone(),
-                    };
+            block(view! { <span>{name}</span> }.into_any(), mine, "trk-type-group", g.name.clone())
+        })
+        .collect_view();
+    // Per department, in the project's order, then the cables without one.
+    // The department comes from the workspace; without one, all are "none".
+    let ws = use_context::<crate::workspace_state::Workspace>();
+    let (depts, assigned) = ws.map_or_else(
+        || (Vec::new(), Default::default()),
+        |ws| (ws.departments.get_untracked(), ws.route_depts.get_untracked()),
+    );
+    let dept_groups = department_groups(&entries, &depts, &assigned);
+    let dept_blocks = move || dept_groups
+        .clone()
+        .into_iter()
+        .map(|(d, mine)| {
+            let (key, title) = match d {
+                Some(d) => {
+                    let (key, name, color) = (d.key.clone(), crate::department_ui::dept_name(&d), d.color.clone());
+                    (
+                    key,
                     view! {
-                        <li class="trk" data-testid="track" data-track=e.route_id.clone()
-                            class:sel=move || selected.with(|s| s.as_deref() == Some(cur.as_str()))
-                            class:hidden=move || !row_visible(filter.get(), &query.get(), ok, &hay)
-                            on:click=move |_| on_select.run(click.clone())>
-                            <button type="button" class="trk-head" title=ends.clone()
-                                aria-current=move || selected.with(|s| s.as_deref() == Some(cur2.as_str())).then_some("true")>
-                                <span class=if ok { "dot ok" } else { "dot bad" } aria-hidden="true"></span>
-                                <span class="trk-id">{e.route_id.clone()}</span>
-                                <span class="trk-ends">{ends.clone()}</span>
-                            </button>
-                            <div class="trk-lane">{lane(&e, span, units)}</div>
-                        </li>
+                        <span><span class="dept-swatch" style:background=color></span>" "{name}</span>
                     }
-                })
-                .collect_view();
-            view! {
-                <li class="trk-group" class:hidden=none_shown>
-                    <p class="trk-type"><span>{name}</span><span class="muted">{count}</span></p>
-                    <ul>{rows}</ul>
-                </li>
-            }
+                    .into_any(),
+                    )
+                }
+                None => (
+                    String::new(),
+                    view! { <span>{tr("Sans d\u{e9}partement")}</span> }.into_any(),
+                ),
+            };
+            block(title, mine, "trk-dept-group", key)
         })
         .collect_view();
     view! {
         <div class="tracks" data-testid="tab-tracks">
+            <div class="trk-by" role="group" aria-label=tr("Regrouper les pistes")>
+                <button type="button" class="btn compact" data-testid="trk-by-type"
+                    class:active=move || !by_dept.get() on:click=move |_| by_dept.set(false)>{tr("Par type")}</button>
+                <button type="button" class="btn compact" data-testid="trk-by-dept"
+                    class:active=move || by_dept.get() on:click=move |_| by_dept.set(true)>{tr("Par d\u{e9}partement")}</button>
+            </div>
             <div class="trk-ruler">
                 <span class="trk-corner">
                     {move || head.get().map(|um| view! { <span class="trk-now">{format_length(um, units.get())}</span> })}
@@ -233,7 +298,7 @@ pub fn TracksTab(
                     {move || ticks.get().into_iter().map(|(um, _)| view! { <span class="gridline" style:left=pct(um, span)></span> }).collect_view()}
                     {move || head.get().map(|um| view! { <span class="playhead" style:left=pct(um, span)></span> })}
                 </div>
-                <ul>{groups}</ul>
+                <ul>{move || if by_dept.get() { dept_blocks().into_any() } else { type_groups().into_any() }}</ul>
             </div>
         </div>
     }

@@ -108,3 +108,40 @@ fn an_untraced_cable_has_no_clip() {
     assert!(!h.contains("class=\"clip"), "{h}");
     assert!(!h.contains("data-testid=\"track-length\""), "{h}");
 }
+
+#[test]
+fn cables_are_grouped_per_department_in_project_order_unassigned_last() {
+    use cablepath_app_dto::CableDepartmentDto;
+    let d = |k: &str| CableDepartmentDto {
+        key: k.into(),
+        name_fr: k.into(),
+        name_en: k.into(),
+        color: "#ffffff".into(),
+        visible: true,
+    };
+    let e = |id: &str| entry(id, include_str!("../fixtures/resolved.json"), true);
+    let entries = vec![e("C-1"), e("C-2"), e("C-3"), e("C-4")];
+    let mut assigned = std::collections::HashMap::new();
+    assigned.insert("C-1".to_string(), "video".to_string());
+    assigned.insert("C-3".to_string(), "electrical".to_string());
+    assigned.insert("C-4".to_string(), "gone".to_string()); // unknown key: unassigned
+    let depts = vec![d("electrical"), d("audio"), d("video")];
+    let groups = department_groups(&entries, &depts, &assigned);
+    let shape: Vec<(Option<&str>, Vec<&str>)> = groups
+        .iter()
+        .map(|(g, v)| {
+            (
+                g.as_ref().map(|g| g.key.as_str()),
+                v.iter().map(|e| e.route_id.as_str()).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shape,
+        vec![
+            (Some("electrical"), vec!["C-3"]),
+            (Some("video"), vec!["C-1"]),
+            (None, vec!["C-2", "C-4"]),
+        ]
+    );
+}
