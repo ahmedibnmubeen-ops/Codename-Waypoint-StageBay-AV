@@ -399,6 +399,8 @@ impl ShowRunner {
     /// BACK: the last cue played becomes NEXT again and the state before it
     /// comes back. It does not replay the cue; GO does.
     pub fn back(self) {
+        // The engine stops everything running when it steps back; the media player must stop with it.
+        self.stop_media();
         self.act(|e, now| e.back(now));
     }
 
@@ -417,6 +419,9 @@ impl ShowRunner {
                 )
             })?;
         self.refused.set(None);
+        // The engine stops everything running when it jumps; the media player must stop with it, or the
+        // desk says nothing is playing while picture and sound go on.
+        self.stop_media();
         self.act(|e, now| e.jump(id, now));
         Ok(())
     }

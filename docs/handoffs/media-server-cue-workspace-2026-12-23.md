@@ -199,3 +199,14 @@ Throwaway build of origin/main 51b309a (includes PR 321, not PR 334 or 340), own
 - Storage recovered: none. Build artifacts removed: none.
 - Remaining oversized directories: UNVERIFIED. Throwaway PC folders `StageBay-pcrun` and `StageBay-pcrun-shots` stay until Mubeen says "clean up"; `StageBay-player-test*` untouched.
 - Recommended: close the throwaway test app (still running on the PC).
+
+## M15: Go to and Back also stop the media player
+
+- Found on the Windows retest: "Go to" on the playhead cleared "Now" while picture and sound kept playing. The engine stops everything running when it jumps or steps back, but the media player was not told.
+- Change: `ShowRunner::go_to` and `ShowRunner::back` (`apps/desktop-ui/src/show_run.rs`) send the media player a stop-all before the engine acts, the same as Panic.
+- Checks: `cargo check -p cablepath-desktop-ui --target wasm32-unknown-unknown --no-default-features --features tauri` compiles (VERIFIED). NOT RUN: a browser or Windows run of Go to with a media cue playing (the stop call exists only in the wasm build with the desktop shell).
+
+## Storage & Cleanup Report
+
+- Disk space before / after: NOT RUN (cloud session, check build only). Storage recovered: none. Build artifacts removed: none.
+- Remaining oversized directories: UNVERIFIED. Cleanup skipped: all. Recommended: none.
